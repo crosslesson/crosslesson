@@ -4,6 +4,7 @@ import { useTitle } from '../hooks/useTitle'
 import { getNicknames, isAdmin, listApplications, listMembers, listVisits, MAX_VISITS, purgeOldVisits } from '../services/adminService'
 import { displayName } from '../data/displayName.js'
 import { categoryName } from '../data/categories'
+import { splitBotVisits } from '../data/botVisits.js'
 import { setNoTrack } from '../services/analytics'
 
 const PERIODS = [
@@ -315,7 +316,10 @@ function VisitsView() {
     }
   }, [visits])
 
-  const s = useMemo(() => (visits ? summarize(visits) : null), [visits])
+  // 봇으로 보이는 방문은 빼고 집계합니다 (필요하면 포함해서 볼 수 있음).
+  const [withBots, setWithBots] = useState(false)
+  const split = useMemo(() => (visits ? splitBotVisits(visits) : null), [visits])
+  const s = useMemo(() => (split ? summarize(withBots ? visits : split.kept) : null), [visits, split, withBots])
 
   const total = s?.sessions.length ?? 0
   const maxDay = Math.max(1, ...(s?.days.map((d) => d[1]) ?? [1]))
@@ -340,6 +344,15 @@ function VisitsView() {
         <>
           {visits.length >= MAX_VISITS && (
             <p className="error">최근 {MAX_VISITS.toLocaleString()}건까지만 집계했어요. 기간을 줄여 보세요.</p>
+          )}
+          {split.botSessions > 0 && (
+            <p className="admin-note muted">
+              봇으로 보이는 방문 {split.botSessions.toLocaleString()}건(페이지뷰 {split.botPageviews.toLocaleString()}건)
+              {withBots ? '을 포함해서 보고 있어요. ' : '은 뺐어요. '}
+              <button type="button" className="admin-more" onClick={() => setWithBots(!withBots)}>
+                {withBots ? '빼고 보기' : '포함해서 보기'}
+              </button>
+            </p>
           )}
           <div className="admin-stats">
             <div><strong>{s.visitors.toLocaleString()}</strong><span>방문자</span></div>

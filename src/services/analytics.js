@@ -5,17 +5,16 @@
 // uid: 로그인한 상태면 회원 식별자 (관리자 페이지에서 닉네임으로 보여 줌), 아니면 ''
 // 5년이 지난 기록은 관리자 페이지를 열 때 지웁니다 (adminService.purgeOldVisits).
 // expireAt 은 나중에 유료 요금제에서 Firestore TTL 정책을 켤 때를 위한 값입니다.
-// 브라우저에서 화면이 바뀔 때마다 한 건씩 남깁니다. 검색 로봇·자동화 도구는 남기지 않습니다.
+// 브라우저에서 화면이 바뀔 때마다 한 건씩 남깁니다. 검색 로봇·자동화 도구는 남기지 않습니다 (isBot, whenHuman).
 // IP 주소는 저장하지 않습니다. 국가는 기기의 시간대와 언어로 추정합니다.
 import { addDoc, collection, Timestamp } from 'firebase/firestore/lite'
+import { BOT_UA_RE, SERVER_TZ_RE } from '../data/botVisits.js'
 import { db } from '../firebase/config'
-
-const BOT_RE =
-  /bot|crawl|spider|slurp|scrap|headless|phantom|puppeteer|playwright|selenium|lighthouse|pagespeed|gtmetrix|pingdom|uptime|monitor|preview|facebookexternalhit|embedly|whatsapp|telegram|kakaotalk-scrap|yeti|daum(oa)?-?bot|python|curl|wget|httpclient|okhttp|go-http|java\//i
 
 const NO_TRACK_KEY = 'crosslesson:noTrack'
 const VID_KEY = 'crosslesson:vid'
 const SID_KEY = 'crosslesson:sid'
+const HUMAN_KEY = 'crosslesson:human'
 
 function storage(kind) {
   try {
@@ -32,18 +31,65 @@ function randomId() {
 // 기록하지 않는 방문: 중국·홍콩·마카오·싱가포르 시간대, 중국어 브라우저,
 // 예전 사이트의 .php 주소로 바로 들어온 방문(옛 주소를 훑는 수집 봇이 대부분. 옮긴 주소는 새 주소로 기록됨)
 const EXCLUDED_TZ = /^Asia\/(Shanghai|Chongqing|Chungking|Harbin|Urumqi|Kashgar|Hong_Kong|Macau|Macao|Singapore)$|^(PRC|Hongkong|Singapore)$/
+function timeZone() {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || ''
+  } catch {
+    return ''
+  }
+}
+
 export function isExcluded(path) {
   if (/\.php$/i.test(path)) return true
-  let tz = ''
-  try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '' } catch { /* 무시 */ }
-  if (EXCLUDED_TZ.test(tz)) return true
+  if (EXCLUDED_TZ.test(timeZone())) return true
   const langs = navigator.languages?.length ? navigator.languages : [navigator.language || '']
   return /^zh\b/i.test(langs[0] || '')
 }
 
+// 봇: 이름으로 알 수 있는 것, 자동화 도구가 조종하는 브라우저,
+// 언어 목록이 비어 있거나 서버 시간대(UTC)로 돌아가는 브라우저(일반 브라우저인 척하는 수집기)
 export function isBot() {
   const ua = navigator.userAgent || ''
-  return !ua || BOT_RE.test(ua) || navigator.webdriver === true
+  if (!ua || BOT_UA_RE.test(ua) || navigator.webdriver === true) return true
+  if (Array.isArray(navigator.languages) && navigator.languages.length === 0) return true
+  return SERVER_TZ_RE.test(timeZone())
+}
+
+// 사람 신호: 터치·마우스·휠·키 입력이 있었거나, 화면을 켠 채 15초 넘게 머물렀을 때.
+// 화면을 열어 내용만 읽어 가는 수집 봇은 이 신호가 없어서 기록되지 않습니다.
+// 한 번 확인되면 그 탭에서는 다시 기다리지 않습니다.
+const HUMAN_EVENTS = ['pointerdown', 'pointermove', 'touchstart', 'wheel', 'keydown']
+const HUMAN_STAY_MS = 15000
+let human = null
+
+function whenHuman() {
+  if (human) return human
+  const ss = storage('session')
+  if (ss?.getItem(HUMAN_KEY) === '1') {
+    human = Promise.resolve()
+    return human
+  }
+  human = new Promise((resolve) => {
+    let timer = 0
+    const done = () => {
+      clearTimeout(timer)
+      for (const type of HUMAN_EVENTS) window.removeEventListener(type, onInput, true)
+      document.removeEventListener('visibilitychange', onVisible)
+      try { ss?.setItem(HUMAN_KEY, '1') } catch { /* 무시 */ }
+      resolve()
+    }
+    const onInput = (e) => {
+      if (e.isTrusted) done()
+    }
+    const onVisible = () => {
+      clearTimeout(timer)
+      if (document.visibilityState === 'visible') timer = setTimeout(done, HUMAN_STAY_MS)
+    }
+    for (const type of HUMAN_EVENTS) window.addEventListener(type, onInput, { capture: true, passive: true })
+    document.addEventListener('visibilitychange', onVisible)
+    onVisible()
+  })
+  return human
 }
 
 // 관리자 본인의 방문은 통계에서 뺍니다 (관리자 페이지를 한 번 열면 이 기기는 기록하지 않음).
@@ -177,7 +223,7 @@ export async function trackPageView(path, { uid = '' } = {}) {
   const s = getSession()
   const ua = navigator.userAgent
   const lang = cut(navigator.language || '', 20)
-  const tz = cut(Intl.DateTimeFormat().resolvedOptions().timeZone || '', 50)
+  const tz = cut(timeZone(), 50)
   const visit = {
     t: Date.now(),
     vid: s.vid,
@@ -206,6 +252,9 @@ export async function trackPageView(path, { uid = '' } = {}) {
   // 같은 세션의 다음 화면부터는 첫 방문/첫 화면이 아닙니다.
   s.entry = false
   s.newVisitor = false
+  await whenHuman()
+  // 규칙은 지금부터 10분 안의 시각만 받습니다. 신호를 오래 기다렸으면 시각을 당깁니다.
+  visit.t = Math.max(visit.t, Date.now() - 5 * 60000)
   try {
     await addDoc(collection(db, 'visits'), visit)
   } catch (e) {
