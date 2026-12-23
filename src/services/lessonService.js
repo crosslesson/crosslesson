@@ -23,6 +23,7 @@ import {
   where,
 } from 'firebase/firestore/lite'
 import { db } from '../firebase/config'
+import { isBot } from './analytics'
 import { AGE_GROUPS, DAYS, LEARN_LEVELS, MAX_LEARNS, ordered, TEACH_LEVELS, TIME_SLOTS } from '../data/lessonOptions'
 import { delay, readDb, writeDb } from './localDb'
 
@@ -197,8 +198,9 @@ export async function deleteLesson(no) {
   })
 }
 
-// 조회수 +1. 같은 브라우저 탭에서는 레슨마다 한 번만 셉니다. 실패해도 화면에는 영향 없음.
+// 조회수 +1. 같은 브라우저 탭에서는 레슨마다 한 번만 셉니다. 봇은 세지 않습니다. 실패해도 화면에는 영향 없음.
 export async function countView(no) {
+  if (isBot()) return false
   const key = `crosslesson:viewed:${no}`
   try {
     if (sessionStorage.getItem(key)) return false
